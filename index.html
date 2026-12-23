@@ -114,22 +114,16 @@ async function verifiedDestination(source, isApi = false) {
   return destination.href;
 }
 
-async function firstAvailable(attempts) {
-  return Promise.any(attempts);
-}
-
 async function connect() {
   if (busy || state === "invalid") return;
   busy = true;
   try {
-    let destination;
-    try {
-      destination = await firstAvailable(sources.map(source => verifiedDestination(source)));
-    } catch (error) {
+    const pageRoute = verifiedDestination(sources[0]).catch(error => {
       if (Date.now() - lastApiCheck < 45_000) throw error;
       lastApiCheck = Date.now();
-      destination = await verifiedDestination(apiRoute, true);
-    }
+      return verifiedDestination(apiRoute, true);
+    });
+    const destination = await Promise.any([pageRoute, verifiedDestination(sources[1])]);
     location.replace(destination);
   } catch {
     state = "waiting";
