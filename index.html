@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src https:; base-uri 'none'; form-action 'none'">
+<title>餐序 · 门店入口</title>
+<style>
+:root { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; color: #29372b; background: #f2f1e9; color-scheme: light dark; }
+* { box-sizing: border-box; }
+body { margin: 0; min-height: 100vh; min-height: 100dvh; display: grid; place-items: center; padding: 24px; background: radial-gradient(ellipse at top, #fbfaf3, transparent 65%); }
+main { width: min(100%, 420px); padding: 40px 32px; border-radius: 24px; background: #fffdf8; text-align: center; box-shadow: 0 16px 60px #26372b12; }
+.brand { color: #4c6447; font-size: 15px; letter-spacing: .12em; font-weight: 700; }
+h1 { margin: 24px 0 12px; font-size: 24px; font-weight: 650; }
+p { margin: 0; color: #657063; font-size: 15px; line-height: 1.75; }
+.spinner { display: block; width: 38px; height: 38px; margin: 34px auto; border: 3px solid #e4e8dd; border-top-color: #4c6447; border-radius: 50%; animation: spin 1s linear infinite; }
+button { appearance: none; border: 0; border-radius: 12px; min-height: 44px; padding: 0 20px; font: inherit; cursor: pointer; color: #fff; background: #29372b; }
+#language { position: absolute; top: 20px; right: 20px; color: #4c6447; background: transparent; font-size: 14px; }
+button[hidden], .spinner[hidden] { display: none; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 4s; } }
+@media (prefers-color-scheme: dark) {
+  :root { background: #172119; color: #e8ede3; }
+  body { background: radial-gradient(ellipse at top, #28382b, transparent 65%); }
+  main { background: #243128; }
+  .brand, #language { color: #b6c7ad; }
+  p { color: #bbcab6; }
+  .spinner { border-color: #3b4a3b; border-top-color: #b7c9ad; }
+  button { background: #b6c7ad; color: #203020; }
+}
+</style>
+</head>
+<body>
+<button id="language" type="button" aria-label="Change language">EN</button>
+<main>
+  <div class="brand" id="brand">餐序</div>
+  <h1 id="title">正在连接门店</h1>
+  <p id="status" role="status" aria-live="polite">正在获取服务地址，请稍候。</p>
+  <span class="spinner" id="spinner" aria-hidden="true"></span>
+  <button id="retry" type="button" hidden>重新连接</button>
+  <noscript>请在浏览器中启用 JavaScript 后重新扫码。 Please enable JavaScript and scan again.</noscript>
+</main>
+<script>
+const routingId = "20dca409-d999-47ab-9ed4-4a0f05ff44b6";
+const rawRoute = "https://raw.githubusercontent.com/2551993/canxu-ordering-demo/gh-pages/route.json";
+const apiRoute = "https://api.github.com/repos/2551993/canxu-ordering-demo/contents/route.json?ref=gh-pages";
+const sources = [new URL("route.json", location.href).href, rawRoute];
+const shop = new URLSearchParams(location.search).get("store");
+const elements = Object.fromEntries(["language", "brand", "title", "status", "spinner", "retry"].map(id => [id, document.getElementById(id)]));
+const translations = {
+  zh: {
+    brand: "餐序", title: "正在连接门店", loading: "正在获取服务地址，请稍候。",
+    waiting: "门店服务暂未连接，正在自动重试。", invalid: "门店链接有误，请重新扫描门店二维码。",
+    retry: "重新连接", language: "EN"
+  },
+  en: {
+    brand: "Canxu", title: "Connecting to the store", loading: "Retrieving the current service address…",
+    waiting: "The store is temporarily offline. Reconnecting automatically.", invalid: "This store link is invalid. Please scan the store's QR code again.",
+    retry: "Reconnect", language: "中文"
+  }
+};
+let language = /^zh/i.test(navigator.language || "") ? "zh" : "en";
+let state = "loading";
+let retryTimer;
+let busy = false;
+let lastApiCheck = 0;
+
+function render() {
+  const copy = translations[language];
+  document.documentElement.lang = language === "zh" ? "zh-CN" : "en";
+  elements.brand.textContent = copy.brand;
+  elements.title.textContent = copy.title;
+  elements.status.textContent = copy[state];
+  elements.retry.textContent = copy.retry;
+  elements.language.textContent = copy.language;
+  elements.spinner.hidden = state === "invalid";
+  elements.retry.hidden = state !== "waiting";
+}
+elements.language.addEventListener("click", () => {
+  language = language === "zh" ? "en" : "zh";
+  render();
+});
+elements.retry.addEventListener("click", () => { clearTimeout(retryTimer); connect(); });
+
+async function readJson(address, isApi = false, timeout = 7000) {
+  const url = new URL(address);
+  url.searchParams.set("fresh", String(Date.now()));
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), timeout);
+  try {
+    const response = await fetch(url, {
+      cache: "no-store", credentials: "omit", redirect: "error", signal: abort.signal,
+      ...(isApi ? { headers: { Accept: "application/vnd.github+json" } } : {})
+    });
+    if (!response.ok) throw Error("Connection unavailable");
+    const value = await response.json();
+    return isApi ? JSON.parse(atob(value.content.replace(/\s/g, ""))) : value;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function verifiedDestination(source, isApi = false) {
+  const route = await readJson(source, isApi);
+  if (route.version !== 1 || route.routingId !== routingId || typeof route.origin !== "string") throw Error("No route");
+  const origin = new URL(route.origin);
+  if (origin.protocol !== "https:" || origin.origin !== route.origin) throw Error("Invalid route");
+  const health = await readJson(new URL("/api/qr-entry/health", origin));
+  if (health.routingId !== routingId || health.ok !== true) throw Error("Server unavailable");
+  const destination = new URL(shop === null ? "/merchant?mode=register" : "/", origin);
+  if (shop !== null) destination.searchParams.set("store", shop);
+  return destination.href;
+}
+
+async function firstAvailable(attempts) {
+  return Promise.any(attempts);
+}
+
+async function connect() {
+  if (busy || state === "invalid") return;
+  busy = true;
+  try {
+    let destination;
+    try {
+      destination = await firstAvailable(sources.map(source => verifiedDestination(source)));
+    } catch (error) {
+      if (Date.now() - lastApiCheck < 45_000) throw error;
+      lastApiCheck = Date.now();
+      destination = await verifiedDestination(apiRoute, true);
+    }
+    location.replace(destination);
+  } catch {
+    state = "waiting";
+    render();
+    retryTimer = setTimeout(connect, 5000);
+  } finally {
+    busy = false;
+  }
+}
+
+if (shop !== null && !/^[a-zA-Z0-9_-]{1,64}$/.test(shop)) state = "invalid";
+render();
+if (state !== "invalid") connect();
+</script>
+</body>
+</html>
